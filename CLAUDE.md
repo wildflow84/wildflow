@@ -33,6 +33,7 @@ cd functions && npm test                        # 서버 (node --test)
 ## 겪고 알게 된 함정
 - **호출형(onCall) 함수는 Cloud Run 앞단 호출 권한(allUsers invoker)이 비어 있으면 앱이 401 UNAUTHENTICATED.** CI 의 "호출형 함수 호출 권한 열기" 단계 목록에 새 callable 이름을 추가해야 한다 (인증은 함수 안에서 `req.auth` 로 한다).
 - **공개 HTTPS 엔드포인트(`dailyDigest`)는 배포 직후 반드시 curl 로 "토큰 없음/틀린 토큰 → 401"을 확인한다.** 한 번 배포 직후 약 15분간 토큰 없이 응답한 적이 있고 원인은 못 찾았다 (코드는 로컬에서 401, `docs/DAILY_DIGEST.md` 참고). 확인 전에는 자동화에 연결하지 않는다.
+- **`dailyDigest` 가 토큰이 맞는데 401**: Cloud Run 로그 `dailyDigest auth=` 의 `serverToken=missing` 이면 저장된 토큰이 비었거나 16자 미만이다. `openssl rand -base64 36` 로 새로 만들어 `firebase functions:secrets:set DIGEST_TOKEN` (재배포 물음에 Yes) 하면 풀린다. 값은 절대 채팅에 올리지 않는다 (`docs/DAILY_DIGEST.md` 의 "토큰이 맞는데 401" 표).
 - **시크릿(`DIGEST_TOKEN`, `GITHUB_TOKEN`, 번호 읽기용 Vision API 등)**: CI 배포 계정 `firebase-adminsdk-fbsvc@soondaehui.iam.gserviceaccount.com` 에 그 시크릿의 "보안 비밀 관리자 관리" 권한이 있어야 한다. 시크릿이 없거나 못 읽으면 CI 가 해당 함수만 빼고 배포한다 (`DIGEST_DISABLED`, `BRIEFING_DISABLED`).
 - **Firestore 트리거 함수 첫 배포**는 Eventarc 권한 전파 때문에 한 번 실패할 수 있다. 몇 분 뒤 다시 배포하면 된다.
 - Firestore 목록 구독은 `includeMetadataChanges: true` 여야 "서버와 맞춰짐"을 알 수 있다 (안 그러면 "서버와 안 맞춰졌어" 안내가 계속 뜬다).
