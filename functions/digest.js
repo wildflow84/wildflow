@@ -121,6 +121,8 @@ const MIN_TOKEN_LENGTH = 16; // 서버에 저장된 토큰이 이보다 짧거�
 /** 상수 시간 토큰 비교 (길이가 달라도 같은 시간이 걸리게 해시로 비교) */
 function tokenMatches(provided, expected) {
   if (typeof provided !== 'string' || typeof expected !== 'string' || !provided || !expected) return false;
+  // 시크릿을 저장할 때 끝에 줄바꿈/공백이 같이 들어가기 쉽다. HTTP 헤더 값은 앞뒤 공백이 잘려 오니 서버 쪽도 같게 맞춘다.
+  expected = expected.trim();
   if (expected.length < MIN_TOKEN_LENGTH) return false;
   const a = crypto.createHash('sha256').update(provided).digest();
   const b = crypto.createHash('sha256').update(expected).digest();
@@ -157,7 +159,7 @@ function createDigestHandler({ getToken, findMember, loadSpace, now = Date.now, 
     const provided = bearerOf(req);
     const authorized = tokenMatches(provided, expected) === true;
     // 값은 절대 남기지 않고, 상태만 남긴다 (서버 토큰 설정 여부 / 헤더 유무 / 결과)
-    log(`dailyDigest auth=${authorized ? 'ok' : 'denied'} serverToken=${typeof expected === 'string' && expected.length >= MIN_TOKEN_LENGTH ? 'set' : 'missing'} header=${provided ? 'present' : 'absent'}`);
+    log(`dailyDigest auth=${authorized ? 'ok' : 'denied'} serverToken=${typeof expected === 'string' && expected.trim().length >= MIN_TOKEN_LENGTH ? 'set' : 'missing'} header=${provided ? 'present' : 'absent'}`);
     if (!authorized) {
       res.set('WWW-Authenticate', 'Bearer');
       return send(res, 401, { error: '인증이 필요해' });

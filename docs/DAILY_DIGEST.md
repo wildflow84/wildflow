@@ -96,3 +96,15 @@ curl -sS -H "Authorization: Bearer $DIGEST_TOKEN" \
 반복/음력/공휴일 계산은 앱의 Dart 코드를 그대로 옮겼어 (`functions/lunar.js`, `recurrence.js`, `holidays.js`, `itemcalc.js`).
 `functions/golden/golden.json` 은 **Dart 코드가 만든 기준값**(반복 규칙 25가지의 5년치 발생일, 2012~2034 공휴일, 음력 표본)이고, `digest.test.js` 가 JS 결과와 하나씩 비교해.
 음력 표(`functions/lunar_table.js`)는 `python3 tool/gen_functions_lunar.py` 로 앱의 표에서 다시 만들 수 있어. 앱의 반복/달력 규칙을 바꾸면 이 JS 쪽과 기준값도 같이 고쳐야 해.
+
+## 토큰이 맞는데 401 이 올 때
+
+서버는 인증 결과를 값 없이 상태만 로그에 남겨 (Cloud Run `dailydigest` 로그, 검색어 `dailyDigest auth=`):
+
+| 로그 | 뜻 |
+|---|---|
+| `auth=denied serverToken=missing header=present` | 서버에 저장된 토큰이 비었거나 16자 미만 (시크릿을 다시 저장해) |
+| `auth=denied serverToken=set header=absent` | 호출하는 쪽이 `Authorization: Bearer ...` 헤더를 안 보내고 있어 (쿼리스트링은 안 받아) |
+| `auth=denied serverToken=set header=present` | 토큰 값이 달라. 복사할 때 앞뒤 공백/따옴표/줄바꿈이 섞였거나 옛 값 |
+
+저장된 토큰 끝에 줄바꿈이 붙어 있어도 서버가 앞뒤 공백을 잘라 비교한다 (호출하는 쪽은 헤더 규칙상 어차피 잘려서 가기 때문).

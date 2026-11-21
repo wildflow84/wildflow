@@ -364,6 +364,12 @@ test('토큰 비교는 길이가 달라도 안전하게 거절한다', () => {
   assert.equal(digest.tokenMatches('', ''), false);
   assert.equal(digest.tokenMatches(undefined, 'x'), false);
   assert.equal(digest.tokenMatches(TOKEN, TOKEN), true);
+  // 저장된 토큰 끝에 줄바꿈/공백이 붙어 있어도(헤더로는 보낼 수 없는 값) 맞아야 하고, 공백뿐이거나 너무 짧으면 여전히 거절
+  assert.equal(digest.tokenMatches(TOKEN, `${TOKEN}\n`), true);
+  assert.equal(digest.tokenMatches(TOKEN, `  ${TOKEN} \r\n`), true);
+  assert.equal(digest.tokenMatches('x'.repeat(40), ' '.repeat(40)), false);
+  assert.equal(digest.tokenMatches('short', 'short\n'), false);
+  assert.equal(digest.tokenMatches(`${TOKEN}x`, `${TOKEN}\n`), false);
 });
 
 // ---------- Firestore 읽기 함수 (가짜 Firestore) ----------
