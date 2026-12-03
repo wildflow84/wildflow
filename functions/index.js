@@ -425,6 +425,7 @@ if (process.env.DIGEST_DISABLED !== '1') {
       findMember: (member) => digest.findMemberInFirestore(db, member),
       loadSpace: (spaceId) => digest.loadSpaceFromFirestore(db, spaceId),
       log: (msg) => logger.info(msg),
+      cacheMs: digest.DEFAULT_CACHE_MS,
     }),
   );
 }

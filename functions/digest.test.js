@@ -421,3 +421,65 @@ test('공간 읽기: 항목은 shared 만 쿼리하고, 카테고리/사용자 �
   const r = digest.buildDigest({ dateKey: '2026-10-21', nowMs: nowAt('2026-10-21'), memberUid: 'mina', memberName: '민아', names: NAMES, ...data });
   assert.deepEqual(r.holidays, ['쉬는날']);
 });
+
+// ---------- 캐시: 자주 불러도 Firestore 읽기는 적게 ----------
+test('캐시: 6번 연속(동시) 호출해도 구성원 찾기/공간 읽기는 한 번씩', async () => {
+  let finds = 0;
+  let loads = 0;
+  let t = nowAt('2026-10-21', 7);
+  const { handler } = makeHandler({
+    cacheMs: 10 * 60 * 1000,
+    now: () => t,
+    findMember: async () => { finds++; return { spaceId: 's1', uid: 'mina', name: '민아', names: NAMES }; },
+    loadSpace: async () => { loads++; return { docs: [ev('공개일정'), ev('나만일정', { visibility: 'private', ownerUid: 'mina' })], categories: CATS, customDays: [] }; },
+  });
+  const calls = [];
+  for (let d = 0; d < 6; d++) {
+    const res = fakeRes();
+    calls.push(handler(fakeReq({ auth: `Bearer ${TOKEN}`, query: { member: '민아', date: `2026-10-${21 + (d % 3)}` } }), res).then(() => res));
+  }
+  const all = await Promise.all(calls);
+  assert.ok(all.every((r) => r.statusCode === 200));
+  assert.equal(finds, 1);
+  assert.equal(loads, 1);
+  // private 은 캐시를 거쳐도 나오지 않는다
+  assert.ok(all.every((r) => !JSON.stringify(r.body).includes('나만일정')));
+  // 10분 안에는 그대로, 지나면 다시 읽는다
+  t += 9 * 60 * 1000;
+  await handler(fakeReq({ auth: `Bearer ${TOKEN}`, query: { member: '민아' } }), fakeRes());
+  assert.equal(loads, 1);
+  t += 2 * 60 * 1000;
+  await handler(fakeReq({ auth: `Bearer ${TOKEN}`, query: { member: '민아' } }), fakeRes());
+  assert.equal(loads, 2);
+});
+
+test('캐시: 인증 실패는 Firestore 를 읽지 않고, 읽기 실패는 기억하지 않는다', async () => {
+  let loads = 0;
+  let fail = true;
+  const { handler } = makeHandler({
+    cacheMs: 60000,
+    loadSpace: async () => { loads++; if (fail) throw new Error('boom'); return { docs: [], categories: CATS, customDays: [] }; },
+  });
+  const bad = fakeRes();
+  await handler(fakeReq({ auth: 'Bearer wrong', query: { member: '민아' } }), bad);
+  assert.equal(bad.statusCode, 401);
+  assert.equal(loads, 0);
+  const r1 = fakeRes();
+  await handler(fakeReq({ auth: `Bearer ${TOKEN}`, query: { member: '민아' } }), r1);
+  assert.equal(r1.statusCode, 500);
+  fail = false;
+  const r2 = fakeRes();
+  await handler(fakeReq({ auth: `Bearer ${TOKEN}`, query: { member: '민아' } }), r2);
+  assert.equal(r2.statusCode, 200);
+  assert.equal(loads, 2);
+});
+
+test('캐시: ttlCache 는 0 이면 꺼지고, 키는 최대 개수까지만 둔다', async () => {
+  let n = 0;
+  const raw = async (k) => { n++; return k; };
+  assert.equal(digest.ttlCache(raw, 0), raw);
+  const c = digest.ttlCache(raw, 1000, () => 0, 2);
+  await c('a'); await c('b'); await c('c'); // a 는 밀려남
+  await c('a');
+  assert.equal(n, 4);
+});

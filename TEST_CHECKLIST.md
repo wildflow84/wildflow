@@ -69,3 +69,7 @@
 ## 공유 알림에 날짜 표시
 - [ ] 📱 민아가 일정/할 일을 같이 보기로 올리면 푸시 본문이 `"제목" · 11월 14일(토) 오후 3:30` 형태로 옴 (종일이면 시각 없이 날짜만)
 - [ ] 📱 여러 날에 걸친 일정은 시작 날짜만 보임
+
+## dailyDigest 읽기 캐시
+- [ ] 🌐 Firebase 콘솔 Firestore → 사용량에서 하루 읽기 수가 배포 다음 날부터 크게 줄었음 (https://console.firebase.google.com/project/soondaehui/firestore/databases/-default-/usage)
+- [ ] 🌐 일정을 고치면 최대 10분 안에 `dailyDigest` 응답(액자)에 반영됨

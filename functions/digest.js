@@ -116,6 +116,32 @@ function buildDigest({ dateKey, nowMs, memberUid, memberName, names, docs, categ
   return { date: dateKey, member: memberName, holidays, events: events.map(strip), todos: todos.map(strip) };
 }
 
+/**
+ * 같은 키의 결과를 ttlMs 동안 기억한다 (Firestore 읽기를 줄이려고).
+ * - 동시에 같은 키가 오면 진행 중인 요청 하나를 같이 기다린다 (6번 연속 호출해도 읽기는 한 번).
+ * - 실패(throw)는 기억하지 않는다. 키는 최대 maxKeys 개만 두고 오래된 것부터 버린다.
+ */
+function ttlCache(fn, ttlMs, now = Date.now, maxKeys = 50) {
+  if (!(ttlMs > 0)) return fn;
+  const store = new Map(); // key -> { at, promise }
+  return (key) => {
+    const t = now();
+    const hit = store.get(key);
+    if (hit && t - hit.at < ttlMs) return hit.promise;
+    const promise = Promise.resolve().then(() => fn(key));
+    const entry = { at: t, promise };
+    store.delete(key);
+    store.set(key, entry);
+    while (store.size > maxKeys) store.delete(store.keys().next().value);
+    promise.catch(() => {
+      if (store.get(key) === entry) store.delete(key);
+    });
+    return promise;
+  };
+}
+
+const DEFAULT_CACHE_MS = 10 * 60 * 1000; // 이 시간 안의 같은 요청은 Firestore 를 다시 읽지 않는다
+
 const MIN_TOKEN_LENGTH = 16; // 서버에 저장된 토큰이 이보다 짧거나 비어 있으면 모든 요청을 거절한다
 
 /** 상수 시간 토큰 비교 (길이가 달라도 같은 시간이 걸리게 해시로 비교) */
@@ -143,8 +169,12 @@ function bearerOf(req) {
  * @param {(spaceId: string) => Promise<{docs:Array, categories:Array, customDays:Array}>} deps.loadSpace
  * @param {() => number} [deps.now]
  * @param {(msg: string) => void} [deps.log] 토큰/헤더는 절대 넘기지 않는다
+ * @param {number} [deps.cacheMs] 구성원 찾기/공간 읽기 결과를 기억하는 시간(ms). 0 이면 끈다
  */
-function createDigestHandler({ getToken, findMember, loadSpace, now = Date.now, log = () => {} }) {
+function createDigestHandler({ getToken, findMember: findMemberRaw, loadSpace: loadSpaceRaw, now = Date.now, log = () => {}, cacheMs = 0 }) {
+  // 구성원 찾기와 공간 읽기는 cacheMs 동안 기억한다 (공간 데이터는 같이 보기 항목만 담겨 있어서 프라이버시는 그대로다).
+  const findMember = ttlCache(findMemberRaw, cacheMs, now);
+  const loadSpace = ttlCache(loadSpaceRaw, cacheMs, now);
   const send = (res, status, body) => {
     res.set('Cache-Control', 'no-store');
     res.status(status).json(body);
@@ -231,6 +261,6 @@ async function loadSpaceFromFirestore(db, spaceId) {
 }
 
 module.exports = {
-  buildDigest, createDigestHandler, tokenMatches, todayKeyKst, MIN_TOKEN_LENGTH,
+  buildDigest, createDigestHandler, ttlCache, DEFAULT_CACHE_MS, tokenMatches, todayKeyKst, MIN_TOKEN_LENGTH,
   findMemberInFirestore, loadSpaceFromFirestore, DEFAULT_CATEGORY_NAMES, SUBSCRIPTION_CATEGORY_NAME,
 };

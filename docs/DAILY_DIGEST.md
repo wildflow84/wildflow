@@ -97,6 +97,13 @@ curl -sS -H "Authorization: Bearer $DIGEST_TOKEN" \
 `functions/golden/golden.json` 은 **Dart 코드가 만든 기준값**(반복 규칙 25가지의 5년치 발생일, 2012~2034 공휴일, 음력 표본)이고, `digest.test.js` 가 JS 결과와 하나씩 비교해.
 음력 표(`functions/lunar_table.js`)는 `python3 tool/gen_functions_lunar.py` 로 앱의 표에서 다시 만들 수 있어. 앱의 반복/달력 규칙을 바꾸면 이 JS 쪽과 기준값도 같이 고쳐야 해.
 
+## 읽기 비용과 캐시
+
+- 호출 한 번은 그 공간의 같이 보기 항목, 카테고리, 공휴일을 Firestore 에서 읽어 (항목이 200개쯤이면 호출당 약 200 읽기).
+- 그래서 서버가 **구성원 찾기와 공간 읽기 결과를 10분 동안 기억해** (`DEFAULT_CACHE_MS`, 함수 인스턴스 메모리). 같은 요청이 몰려도(6번 연속 포함) 읽기는 한 번이고, 인증이 틀린 요청은 Firestore 를 읽기 전에 401 로 끊어.
+- 대신 일정을 고치고 **최대 10분 뒤에** 응답에 반영돼. 곧바로 반영이 필요하면 `calendar/digest.md` 브리핑 파일(`docs/BRIEFING_DIGEST.md`)을 읽는 게 무료이고 빠르다.
+- 호출하는 쪽은 15분 이상 간격으로 부르고 응답을 캐시하는 걸 권장해.
+
 ## 토큰이 맞는데 401 이 올 때
 
 서버는 인증 결과를 값 없이 상태만 로그에 남겨 (Cloud Run `dailydigest` 로그, 검색어 `dailyDigest auth=`):
