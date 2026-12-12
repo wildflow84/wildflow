@@ -1,0 +1,199 @@
+name: build-deploy
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    # 문서만 바뀐 push는 빌드/배포를 돌리지 않는다 (불필요한 새 버전 알림과 10분 빌드를 막는다)
+    paths-ignore: ['docs/**', '**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 최초 1회 암호화된 서명 키를 저장소에 커밋하기 위해
+
+concurrency:
+  group: build-deploy-${{ github.ref }}
+  cancel-in-progress: false # 배포가 진행 중이면 끝까지 돌리고 다음 것은 대기 (함수 배포 결과를 놓치지 않게)
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_PASSPHRASE: ${{ secrets.KEYSTORE_PASSPHRASE }}
+      FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 필수 시크릿 확인
+        run: |
+          missing=0
+          for v in KEYSTORE_PASSPHRASE; do
+            if [ -z "${!v}" ]; then echo "::error::GitHub Secret $v 가 없어. README의 시크릿 등록 단계를 확인해줘."; missing=1; fi
+          done
+          [ ${#KEYSTORE_PASSPHRASE} -ge 16 ] || { echo "::error::KEYSTORE_PASSPHRASE는 16자 이상이어야 해 (공개 저장소라 약하면 위험)."; missing=1; }
+          exit $missing
+
+      - name: Firebase 설정 파일 생성
+        run: |
+          # Firebase 웹/Android 키는 공개 값이라 config/firebase_public.json 에 커밋해서 쓴다 (복붙 오류 방지)
+          cp config/firebase_public.json firebase_config.json
+          jq -e . firebase_config.json > /dev/null
+
+      - name: Firebase 키 검증 (구글 서버에 실제로 유효한지 확인)
+        run: |
+          bad=0
+          for name in WEB_API_KEY ANDROID_API_KEY; do
+            key=$(jq -r ".$name" firebase_config.json)
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://identitytoolkit.googleapis.com/v1/projects?key=$key")
+            echo "$name: ${key:0:8}...${key: -4} (길이 ${#key}) -> HTTP $code"
+            if [ "$code" != 200 ]; then echo "::error::$name 이 Google에서 거절됨 (HTTP $code). config/firebase_public.json 값을 확인해줘."; bad=1; fi
+          done
+          exit $bad
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          # stable 이 3.50 으로 올라가며 material.dart 를 deprecated 로 표시해 analyze 가 실패했다.
+          # 검증된 버전으로 고정하고, 올릴 때는 material_ui 로 옮긴 뒤에 올린다.
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+      # 서명 키: 저장소에는 비밀번호로 암호화된 파일만 둔다.
+      # 처음엔 새로 만들어 커밋하고, 이후에는 복호화해서 재사용 (APK를 덮어씌워 업데이트하려면 키가 항상 같아야 함)
+      - name: 서명 키 준비
+        run: |
+          set -e
+          cd android
+          if [ -f ourday.jks.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in ourday.jks.enc -out app/ourday.jks -pass env:KEYSTORE_PASSPHRASE
+          else
+            keytool -genkeypair -v -keystore app/ourday.jks -alias ourday -keyalg RSA -keysize 2048 -validity 36500 \
+              -storepass "$KEYSTORE_PASSPHRASE" -keypass "$KEYSTORE_PASSPHRASE" -dname "CN=OurDay"
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in app/ourday.jks -out ourday.jks.enc -pass env:KEYSTORE_PASSPHRASE
+            cd ..
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add android/ourday.jks.enc
+            git commit -m "chore: 암호화된 안드로이드 서명 키 추가"
+            git push origin HEAD:"${GITHUB_REF_NAME}"
+            cd android
+          fi
+          cat > key.properties <<KP
+          storePassword=$KEYSTORE_PASSPHRASE
+          keyPassword=$KEYSTORE_PASSPHRASE
+          keyAlias=ourday
+          storeFile=ourday.jks
+          KP
+          sed -i 's/^ *//' key.properties
+          {
+            echo "### 안드로이드 서명 지문 (Firebase 콘솔 > 내 앱 > SHA 인증서 지문에 등록)"
+            keytool -list -v -keystore app/ourday.jks -alias ourday -storepass "$KEYSTORE_PASSPHRASE" | grep -E "SHA1|SHA256"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: APK 빌드
+        run: flutter build apk --release --build-number=${GITHUB_RUN_NUMBER} --dart-define-from-file=firebase_config.json --dart-define=APP_VERSION=${GITHUB_SHA::7} --dart-define=APP_BUILD=${GITHUB_RUN_NUMBER}
+
+      - name: 웹 빌드
+        run: flutter build web --release --dart-define-from-file=firebase_config.json --dart-define=APP_VERSION=${GITHUB_SHA::7}
+
+      # 앱이 새 버전을 알아채고 바로 받을 수 있게, APK와 버전 정보를 웹 호스팅에 같이 올린다 (앱이 켜질 때 app/latest.json을 확인)
+      - name: 앱 업데이트 파일 준비
+        run: |
+          mkdir -p build/web/app
+          cp build/app/outputs/flutter-apk/app-release.apk build/web/app/ourday.apk
+          printf '{"build":%s,"version":"%s","apk":"app/ourday.apk"}\n' "$GITHUB_RUN_NUMBER" "${GITHUB_SHA::7}" > build/web/app/latest.json
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ourday-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
+
+      # 출발 시간 알림의 길찾기 키 (선택). 없으면 직선거리로 어림잡아 알린다.
+      - name: 서버 함수 환경 설정
+        env:
+          KAKAO_REST_KEY: ${{ secrets.KAKAO_REST_KEY }}
+        run: |
+          if [ -n "$KAKAO_REST_KEY" ]; then
+            printf 'KAKAO_REST_KEY=%s\n' "$KAKAO_REST_KEY" > functions/.env
+            echo "길찾기 키를 서버 함수에 넣었어."
+          else
+            echo "::notice::KAKAO_REST_KEY 시크릿이 없어서 출발 시간 알림은 직선거리 어림값으로 계산해."
+          fi
+
+      - name: 서버 함수 설치와 테스트
+        run: |
+          npm ci --prefix functions
+          npm test --prefix functions
+
+      - name: Firebase 배포 (호스팅 + 보안 규칙)
+        if: ${{ env.FIREBASE_SERVICE_ACCOUNT != '' }}
+        run: |
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/sa.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
+          project=$(jq -r .PROJECT_ID firebase_config.json)
+          npx -y firebase-tools@latest deploy --only hosting,firestore --project "$project" --non-interactive
+
+      # 서버 함수는 따로 배포한다: 권한/API 문제로 실패해도 웹 배포는 유지되게 하고, 로그로 원인을 확인한다.
+      - name: Firebase 서버 함수 배포
+        if: ${{ env.FIREBASE_SERVICE_ACCOUNT != '' }}
+        continue-on-error: true
+        run: |
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
+          project=$(jq -r .PROJECT_ID firebase_config.json)
+          # dailyDigest 는 DIGEST_TOKEN 시크릿이 있어야 배포된다. 시크릿도 함수도 아직 없으면 이번 배포에서만 뺀다 (다른 함수 배포가 막히지 않게).
+          gcloud auth activate-service-account --key-file="$RUNNER_TEMP/sa.json" --quiet
+          if gcloud secrets describe DIGEST_TOKEN --project="$project" >/dev/null 2>&1 \
+             || gcloud run services describe dailydigest --region=asia-northeast3 --project="$project" >/dev/null 2>&1; then
+            echo "dailyDigest 도 같이 배포해."
+          else
+            export DIGEST_DISABLED=1
+            echo "::notice::DIGEST_TOKEN 시크릿이 아직 없어서 dailyDigest 는 이번 배포에서 뺐어. docs/DAILY_DIGEST.md 순서대로 시크릿을 만든 뒤 배포하면 돼."
+          fi
+          # 캘린더 MCP 서버(calendarMcp)도 같은 방식: MCP_TOKEN 시크릿이 없고 함수도 아직 없으면 이번 배포에서만 뺀다.
+          if gcloud secrets describe MCP_TOKEN --project="$project" >/dev/null 2>&1 \
+             || gcloud run services describe calendarmcp --region=asia-northeast3 --project="$project" >/dev/null 2>&1; then
+            echo "calendarMcp 도 같이 배포해."
+          else
+            export MCP_DISABLED=1
+            echo "::notice::MCP_TOKEN 시크릿이 아직 없어서 calendarMcp 는 이번 배포에서 뺐어. docs/CALENDAR_MCP.md 순서대로 시크릿을 만든 뒤 배포하면 돼."
+          fi
+          # 브리핑 파일 기록(onItemWriteBriefing, dailyBriefingFile)도 같은 방식: GITHUB_TOKEN 시크릿을 아직 못 읽고 함수도 없으면 이번 배포에서만 뺀다.
+          if gcloud secrets describe GITHUB_TOKEN --project="$project" >/dev/null 2>&1 \
+             || gcloud run services describe onitemwritebriefing --region=asia-northeast3 --project="$project" >/dev/null 2>&1; then
+            echo "브리핑 파일 기록 함수도 같이 배포해."
+          else
+            export BRIEFING_DISABLED=1
+            echo "::notice::GITHUB_TOKEN 시크릿이 아직 없어서(또는 배포 계정이 못 읽어서) 브리핑 파일 기록은 이번 배포에서 뺐어. docs/BRIEFING_DIGEST.md 순서대로 하면 돼."
+          fi
+          npx -y firebase-tools@latest deploy --only functions --project "$project" --non-interactive --force
+
+      # 호출형 함수는 앱이 보낸 로그인 토큰을 함수 안에서 검사한다(req.auth). Cloud Run 앞단 호출 권한이
+      # 비어 있으면 앱 요청이 401 UNAUTHENTICATED 로 막히므로, 호출형 함수만 모두에게 열어둔다.
+      - name: 호출형 함수 호출 권한 열기 (Cloud Run invoker)
+        if: ${{ env.FIREBASE_SERVICE_ACCOUNT != '' }}
+        continue-on-error: true
+        run: |
+          project=$(jq -r .PROJECT_ID firebase_config.json)
+          gcloud auth activate-service-account --key-file="$RUNNER_TEMP/sa.json" --quiet
+          for fn in nudge notifyComplete notifyShared syncSubscription removeSubscription searchPlaces removeMember allowMember scanCoupon registerCoupon dailyDigest calendarMcp; do
+            svc=$(echo "$fn" | tr 'A-Z' 'a-z')
+            echo "== $fn ($svc) =="
+            if { [ "$fn" = dailyDigest ] || [ "$fn" = calendarMcp ]; } && ! gcloud run services describe "$svc" --region=asia-northeast3 --project="$project" >/dev/null 2>&1; then
+              echo "$fn 는 아직 배포 전이라 건너뜀"; continue
+            fi
+            gcloud run services add-iam-policy-binding "$svc" --region=asia-northeast3 --project="$project" \
+              --member=allUsers --role=roles/run.invoker --quiet --format='value(etag)' || echo "::warning::$fn 호출 권한 설정 실패"
+          done
+
+      - name: 배포 건너뜀 안내
+        if: ${{ env.FIREBASE_SERVICE_ACCOUNT == '' }}
+        run: echo "::warning::FIREBASE_SERVICE_ACCOUNT 시크릿이 없어서 웹/보안 규칙 배포는 건너뛰었어."
