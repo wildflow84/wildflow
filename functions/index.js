@@ -431,6 +431,29 @@ if (process.env.DIGEST_DISABLED !== '1') {
 }
 
 // ---------------------------------------------------------------------------
+// 캘린더 원격 MCP 서버 (claude.ai 커스텀 커넥터): 일정 조회(기간) + 일정 추가. 인증은 Bearer 토큰(MCP_TOKEN 시크릿).
+// 같이 보기(shared) 항목만 읽고 쓴다. 읽기 결과는 10분 캐시. 자세한 건 docs/CALENDAR_MCP.md
+// ---------------------------------------------------------------------------
+// CI 가 시크릿(MCP_TOKEN)이 아직 없다고 판단하면 MCP_DISABLED=1 로 배포해서 이 함수만 뺀다 (다른 함수 배포가 막히지 않게).
+if (process.env.MCP_DISABLED !== '1') {
+  const mcp = require('./mcp');
+  const MCP_TOKEN = defineSecret('MCP_TOKEN');
+  exports.calendarMcp = onRequest(
+    // 구글 로그인 없이 claude.ai 가 부르므로 Cloud Run 앞단은 열어 두고, 함수 안에서 Bearer 토큰으로 막는다. 인스턴스 수를 제한해 비용을 묶는다.
+    { secrets: [MCP_TOKEN], invoker: 'public', cors: false, maxInstances: 3 },
+    mcp.createMcpHandler({
+      getToken: () => MCP_TOKEN.value(),
+      findMember: (member) => (member ? digest.findMemberInFirestore(db, member) : mcp.findDefaultMemberInFirestore(db)),
+      loadSpace: (spaceId) => digest.loadSpaceFromFirestore(db, spaceId),
+      addItem: async (spaceId, data) => (await db.collection(`spaces/${spaceId}/items`).add(data)).id,
+      ts: (ms) => Timestamp.fromMillis(ms),
+      log: (msg) => logger.info(msg),
+      cacheMs: digest.DEFAULT_CACHE_MS,
+    }),
+  );
+}
+
+// ---------------------------------------------------------------------------
 // 브리핑용 다이제스트 파일 기록: 일정/할 일이 바뀔 때마다(그리고 매일 00:05 KST) GitHub 저장소의 calendar/digest.md 를 최신으로 다시 쓴다.
 // 공유(shared) 항목만 쓴다. 토큰(GITHUB_TOKEN 시크릿)이 없으면 아무것도 하지 않는다. 자세한 건 docs/BRIEFING_DIGEST.md
 // ---------------------------------------------------------------------------

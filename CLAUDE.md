@@ -28,7 +28,7 @@ cd functions && npm test                        # 서버 (node --test)
 - `lib/models` 항목·반복 규칙·음력·공휴일, `lib/data` Firestore/Store/위젯 동기화, `lib/ui` 화면, `lib/features` **달력 말고 붙이는 기능들**.
 - **새 기능 추가**: 화면을 `lib/features/<기능>/` 에 만들고 `lib/features/feature_registry.dart` 의 `appFeatures` 에 한 줄 추가하면 홈 위 ⊞ "기능" 메뉴에 나타난다. 서버 쪽은 `functions/` 에 모듈 + `index.js` 에 연결 + 테스트.
 - `functions/` : `lunar.js`, `recurrence.js`, `holidays.js`, `itemcalc.js` 는 앱의 Dart 계산(`lunar.dart`, `recurrence.dart`, `kr_calendar.dart`, `item.dart`)을 JS 로 옮긴 것이다. `functions/golden/golden.json` 은 Dart 가 만든 기준값이라 **앱의 반복/달력 규칙을 바꾸면 JS 와 기준값도 같이 고친다** (`test/recurrence_golden_test.dart`, `functions/digest.test.js`).
-- 기능 문서: `docs/DAILY_DIGEST.md`(브리핑 자동화용 읽기 API), `docs/BRIEFING_DIGEST.md`(GitHub 저장소로 일정 요약 파일 기록), `docs/COUPONS.md`(쿠폰 판매), `docs/IN_APP_UPDATE.md`, `docs/REUSE.md`(다른 프로젝트 재사용 가이드).
+- 기능 문서: `docs/DAILY_DIGEST.md`(브리핑 자동화용 읽기 API), `docs/BRIEFING_DIGEST.md`(GitHub 저장소로 일정 요약 파일 기록), `docs/CALENDAR_MCP.md`(claude.ai 커스텀 커넥터용 원격 MCP: 일정 조회/추가, 토큰 `MCP_TOKEN`), `docs/COUPONS.md`(쿠폰 판매), `docs/IN_APP_UPDATE.md`, `docs/REUSE.md`(다른 프로젝트 재사용 가이드).
 
 ## 겪고 알게 된 함정
 - **호출형(onCall) 함수는 Cloud Run 앞단 호출 권한(allUsers invoker)이 비어 있으면 앱이 401 UNAUTHENTICATED.** CI 의 "호출형 함수 호출 권한 열기" 단계 목록에 새 callable 이름을 추가해야 한다 (인증은 함수 안에서 `req.auth` 로 한다).

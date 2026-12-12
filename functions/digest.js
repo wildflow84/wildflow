@@ -124,7 +124,7 @@ function buildDigest({ dateKey, nowMs, memberUid, memberName, names, docs, categ
 function ttlCache(fn, ttlMs, now = Date.now, maxKeys = 50) {
   if (!(ttlMs > 0)) return fn;
   const store = new Map(); // key -> { at, promise }
-  return (key) => {
+  const cached = (key) => {
     const t = now();
     const hit = store.get(key);
     if (hit && t - hit.at < ttlMs) return hit.promise;
@@ -138,6 +138,8 @@ function ttlCache(fn, ttlMs, now = Date.now, maxKeys = 50) {
     });
     return promise;
   };
+  cached.clear = () => store.clear(); // 쓰기 뒤에 바로 새 데이터를 보이게 할 때
+  return cached;
 }
 
 const DEFAULT_CACHE_MS = 10 * 60 * 1000; // 이 시간 안의 같은 요청은 Firestore 를 다시 읽지 않는다
@@ -261,6 +263,6 @@ async function loadSpaceFromFirestore(db, spaceId) {
 }
 
 module.exports = {
-  buildDigest, createDigestHandler, ttlCache, DEFAULT_CACHE_MS, tokenMatches, todayKeyKst, MIN_TOKEN_LENGTH,
+  buildDigest, createDigestHandler, ttlCache, bearerOf, DEFAULT_CACHE_MS, tokenMatches, todayKeyKst, MIN_TOKEN_LENGTH,
   findMemberInFirestore, loadSpaceFromFirestore, DEFAULT_CATEGORY_NAMES, SUBSCRIPTION_CATEGORY_NAME,
 };
