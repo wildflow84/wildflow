@@ -324,7 +324,9 @@ async function openImapSession({ user, pass, mailbox }) {
   } catch (e) {
     await client.logout().catch(() => {});
     if (e && e.authenticationFailed) {
-      throw new UserFacingError('네이버 로그인에 실패했어. 네이버 메일 설정에서 IMAP 사용이 켜져 있는지, 2단계 인증이면 앱 비밀번호를 쓰는지 확인해줘.');
+      // 네이버가 돌려준 거절 사유(비밀번호는 들어 있지 않다)를 짧게 덧붙여 원인을 좁힌다
+      const why = oneLine(`${e.serverResponseCode || ''} ${e.responseText || ''}`).replace(/[^\w\s.,:;()\[\]'"!?%-]/g, '').slice(0, 120);
+      throw new UserFacingError(`네이버 로그인에 실패했어. 네이버 메일 설정에서 IMAP 사용이 켜져 있는지, 2단계 인증이면 앱 비밀번호를 쓰는지 확인해줘.${why ? ` (네이버 응답: ${why})` : ''}`);
     }
     throw e;
   }
